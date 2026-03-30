@@ -30,6 +30,7 @@ ZMQ_MAX_RETRIES: int = int(os.getenv("ZMQ_MAX_RETRIES", "5"))
 CLOUD_HOST: str = os.getenv("CLOUD_HOST", "127.0.0.1")
 CLOUD_PORT: int = int(os.getenv("CLOUD_PORT", "8000"))
 CLOUD_API_BASE_URL: str = f"http://{CLOUD_HOST}:{CLOUD_PORT}"
+CLOUD_WS_BASE_URL: str = f"ws://{CLOUD_HOST}:{CLOUD_PORT}"
 
 # ============================================================================
 # TOPICS

@@ -6,9 +6,10 @@ Handles robot registration, heartbeat management, and player spawning.
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+import time
 
 import fastapi
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from shared.config import (
@@ -18,6 +19,7 @@ from shared.config import (
     CLOUD_PORT,
     ZMQ_BASE_PORT,
     ZMQ_BIND_ADDRESS,
+    WEBSOCKET_HEARTBEAT_INTERVAL,
 )
 from shared.schemas import (
     RegisterRobotRequest,
@@ -50,14 +52,93 @@ cloud_state = CloudState()
 _cleanup_task = None
 
 
+class RobotEventHub:
+    """Tracks websocket clients and broadcasts robot lifecycle events."""
+
+    def __init__(self) -> None:
+        self._all_connections: set[WebSocket] = set()
+        self._robot_connections: dict[str, set[WebSocket]] = {}
+        self._lock = asyncio.Lock()
+
+    async def connect(self, websocket: WebSocket, robot_id: str | None = None) -> None:
+        """Accept websocket and register for all-robots or one-robot stream."""
+        await websocket.accept()
+        async with self._lock:
+            self._all_connections.add(websocket)
+            if robot_id is not None:
+                if robot_id not in self._robot_connections:
+                    self._robot_connections[robot_id] = set()
+                self._robot_connections[robot_id].add(websocket)
+
+    async def disconnect(self, websocket: WebSocket, robot_id: str | None = None) -> None:
+        """Remove websocket from tracked sets."""
+        async with self._lock:
+            self._all_connections.discard(websocket)
+            if robot_id is not None and robot_id in self._robot_connections:
+                self._robot_connections[robot_id].discard(websocket)
+                if not self._robot_connections[robot_id]:
+                    del self._robot_connections[robot_id]
+
+    async def broadcast_robot_event(self, robot_id: str, event: dict) -> None:
+        """Broadcast event to all-clients and robot-specific clients."""
+        async with self._lock:
+            targets = set(self._all_connections)
+            targets.update(self._robot_connections.get(robot_id, set()))
+
+        stale: list[WebSocket] = []
+        for ws in targets:
+            try:
+                await ws.send_json(event)
+            except Exception:
+                stale.append(ws)
+
+        if stale:
+            async with self._lock:
+                for ws in stale:
+                    self._all_connections.discard(ws)
+                for rid in list(self._robot_connections.keys()):
+                    for ws in stale:
+                        self._robot_connections[rid].discard(ws)
+                    if not self._robot_connections[rid]:
+                        del self._robot_connections[rid]
+
+
+event_hub = RobotEventHub()
+
+
+def _session_payload(session) -> dict:
+    """Build a stable robot status payload for websocket events."""
+    return {
+        "robot_id": session.robot_id,
+        "session_id": session.session_id,
+        "status": session.status.value,
+        "last_heartbeat": session.last_heartbeat,
+        "connected": session.is_online(),
+        "player_pid": session.player_pid,
+        "player_port": session.player_port,
+    }
+
+
+async def _publish_robot_event(robot_id: str, event_type: str, session=None, extra: dict | None = None) -> None:
+    """Publish robot lifecycle event to websocket subscribers."""
+    event = {
+        "event": event_type,
+        "robot_id": robot_id,
+        "timestamp": time.time(),
+    }
+    if session is not None:
+        event["robot"] = _session_payload(session)
+    if extra:
+        event.update(extra)
+    await event_hub.broadcast_robot_event(robot_id, event)
+
+
 # ============================================================================
 # LIFECYCLE MANAGEMENT
 # ============================================================================
 
 async def cleanup_stale_robots():
     """Background task to mark robots as offline if they haven't heartbeated."""
-    import time
-    
     while True:
         try:
             await asyncio.sleep(OFFLINE_TIMEOUT)
@@ -69,6 +150,12 @@ async def cleanup_stale_robots():
                     logger.warning(
                         f"Robot {robot_id} marked offline (no heartbeat for "
                         f"{OFFLINE_TIMEOUT}s)"
+                    )
+                    await _publish_robot_event(
+                        robot_id,
+                        "robot_offline",
+                        session=session,
+                        extra={"reason": "heartbeat_timeout"},
                     )
         except Exception as e:
             logger.error(f"Error in cleanup task: {e}")
@@ -145,6 +232,12 @@ async def register_robot(
         except Exception as e:
             logger.warning(f"Player spawn failed for {request.robot_id}: {e}")
             # Registration still succeeds, but without player
+
+        await _publish_robot_event(
+            request.robot_id,
+            "robot_registered",
+            session=session,
+        )
         
         return RegisterRobotResponse(
             success=True,
@@ -180,7 +273,7 @@ async def heartbeat(robot_id: str, request: HeartbeatRequest) -> HeartbeatRespon
         logger.warning(f"Heartbeat from unregistered robot: {robot_id}")
         raise HTTPException(status_code=404, detail=f"Robot {robot_id} not registered")
     
-    import time
+    await _publish_robot_event(robot_id, "robot_heartbeat", session=session)
     return HeartbeatResponse(
         ack=True,
         remote_timestamp=time.time(),
@@ -233,8 +326,6 @@ async def connect_robot(
     User connects to a robot.
     Returns ZMQ configuration for triangle mesh topology.
     """
-    import time
-    
     session = cloud_state.get_robot_status(robot_id)
     
     if not session:
@@ -254,6 +345,12 @@ async def connect_robot(
         )
     
     # Return mesh configuration
+    await _publish_robot_event(
+        robot_id,
+        "robot_connected",
+        session=session,
+        extra={"user_id": request.user_id},
+    )
     return ConnectRobotResponse(
         success=True,
         session_id=session.session_id,
@@ -271,6 +368,71 @@ async def health_check():
         "status": "healthy",
         "robots": len(cloud_state.list_online_robots()),
     }
+
+
+# ============================================================================
+# WEBSOCKET ENDPOINTS (PHASE 5)
+# ============================================================================
+
+@app.websocket("/ws/robots")
+async def ws_all_robots(websocket: WebSocket):
+    """Subscribe to lifecycle events for all robots."""
+    await event_hub.connect(websocket)
+    try:
+        await websocket.send_json(
+            {
+                "event": "snapshot",
+                "timestamp": time.time(),
+                "robots": [
+                    _session_payload(session)
+                    for session in cloud_state.list_online_robots().values()
+                ],
+            }
+        )
+
+        while True:
+            await asyncio.sleep(WEBSOCKET_HEARTBEAT_INTERVAL)
+            await websocket.send_json(
+                {
+                    "event": "keepalive",
+                    "timestamp": time.time(),
+                }
+            )
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        await event_hub.disconnect(websocket)
+
+
+@app.websocket("/ws/robots/{robot_id}")
+async def ws_robot_stream(websocket: WebSocket, robot_id: str):
+    """Subscribe to lifecycle events for a specific robot."""
+    await event_hub.connect(websocket, robot_id=robot_id)
+    try:
+        session = cloud_state.get_robot_status(robot_id)
+        await websocket.send_json(
+            {
+                "event": "snapshot",
+                "robot_id": robot_id,
+                "timestamp": time.time(),
+                "exists": session is not None,
+                "robot": _session_payload(session) if session is not None else None,
+            }
+        )
+
+        while True:
+            await asyncio.sleep(WEBSOCKET_HEARTBEAT_INTERVAL)
+            await websocket.send_json(
+                {
+                    "event": "keepalive",
+                    "robot_id": robot_id,
+                    "timestamp": time.time(),
+                }
+            )
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        await event_hub.disconnect(websocket, robot_id=robot_id)
 
 
 # ============================================================================
