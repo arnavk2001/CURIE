@@ -52,6 +52,7 @@ htmlcov/
 .mypy_cache/
 .dmypy.json
 dmypy.json
+test_reports/
 
 # Logs
 *.log
