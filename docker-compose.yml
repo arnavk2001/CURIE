@@ -1,0 +1,72 @@
+services:
+  cloud-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: curie-cloud-service
+    environment:
+      CLOUD_HOST: 0.0.0.0
+      CLOUD_PORT: 8000
+      ZMQ_BIND_ADDRESS: 0.0.0.0
+      HEARTBEAT_INTERVAL: 2
+      OFFLINE_TIMEOUT: 6
+    command: ["python", "-m", "cloud_service.app"]
+    ports:
+      - "8000:8000"
+      - "5555:5555"
+      - "5655:5655"
+      - "5755-5790:5755-5790"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  robot-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: curie-robot-service
+    depends_on:
+      cloud-service:
+        condition: service_healthy
+    environment:
+      ROBOT_ID: robot_001
+      CLOUD_HOST: cloud-service
+      CLOUD_PORT: 8000
+      HEARTBEAT_INTERVAL: 2
+      OFFLINE_TIMEOUT: 6
+      ZMQ_BIND_ADDRESS: cloud-service
+    command: ["python", "-m", "robot.robot_service"]
+
+  user-cli:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: curie-user-cli
+    depends_on:
+      cloud-service:
+        condition: service_healthy
+      robot-service:
+        condition: service_started
+    environment:
+      CLOUD_HOST: cloud-service
+      CLOUD_PORT: 8000
+      ZMQ_BIND_ADDRESS: cloud-service
+    command: ["python", "-m", "user.user_cli", "--robot-id", "robot_001", "--demo", "--duration", "15"]
+    profiles: ["demo"]
+
+  user-ws:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: curie-user-ws
+    depends_on:
+      cloud-service:
+        condition: service_healthy
+    environment:
+      CLOUD_HOST: cloud-service
+      CLOUD_PORT: 8000
+    command: ["python", "-m", "user.user_ws_client", "--duration", "20"]
+    profiles: ["demo"]
