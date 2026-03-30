@@ -114,3 +114,12 @@ python scripts/generate_test_report.py --output test_reports/latest_report.json
 - Registration and heartbeat retries use capped exponential backoff
 - Mesh SUB sockets use explicit reconnect interval tuning and TCP keepalive
  
+ ## Assumptions
+- Pub/Sub Architecture: I have used ZeroMQ because we want triangle mesh instead of using a single point Redis server. Therefore there are 3 seperate brokers for robot, user and player
+- Communication Protocols: REST + persistent websocket for orchestration only. Data is shared with REST only.
+- Player is assumed to be a subprocess spawned by cloud
+- SDK: commands like forward, backward, left, right, stop are implemented along with sensor fields like speed, state, heading
+- Message Contract: strict JSON schema is used
+- Reliability: basic reconnectivity/reties and exponential backoff is implemented for retrying logic. 
+- Heartbeat: defaults are assumed to be 2s for heartbeat and three times as timeout. (3 missed heartbeats means connection is dead)
+
