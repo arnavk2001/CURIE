@@ -11,6 +11,10 @@ from robot.robot_sdk import Robot
 from shared.config import (
     HEARTBEAT_INTERVAL,
     CLOUD_API_BASE_URL,
+    REGISTRATION_RETRY_BASE_SECONDS,
+    REGISTRATION_RETRY_MAX_SECONDS,
+    HEARTBEAT_RETRY_BASE_SECONDS,
+    HEARTBEAT_RETRY_MAX_SECONDS,
     EntityType,
     MessageType,
     ZMQ_BASE_PORT,
@@ -75,6 +79,33 @@ class RobotService:
         self.command_topic = get_command_topic(self.robot_id)
         self.processed_topic = get_processed_topic(self.robot_id)
         self.status_topic = get_status_topic(self.robot_id)
+
+    @staticmethod
+    def calculate_backoff_delay(attempt: int, base_seconds: float, max_seconds: float) -> float:
+        """Compute capped exponential backoff delay for retries."""
+        if attempt <= 0:
+            return 0.0
+        return min(max_seconds, base_seconds * (2 ** (attempt - 1)))
+
+    async def _register_with_backoff(self, max_attempts: int) -> bool:
+        """Register robot with exponential backoff between attempts."""
+        for attempt in range(1, max_attempts + 1):
+            if await self.register_with_cloud():
+                return True
+
+            if attempt < max_attempts:
+                delay = self.calculate_backoff_delay(
+                    attempt,
+                    REGISTRATION_RETRY_BASE_SECONDS,
+                    REGISTRATION_RETRY_MAX_SECONDS,
+                )
+                self.logger.info(
+                    "Registration attempt %s failed, retrying in %.2fs",
+                    attempt,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+        return False
     
     async def register_with_cloud(self) -> bool:
         """
@@ -288,6 +319,7 @@ class RobotService:
                 if success:
                     consecutive_failures = 0
                     self.logger.debug("Heartbeat sent successfully")
+                    await asyncio.sleep(HEARTBEAT_INTERVAL)
                 else:
                     consecutive_failures += 1
                     if consecutive_failures > max_failures:
@@ -295,12 +327,17 @@ class RobotService:
                             f"Too many consecutive heartbeat failures ({max_failures}). "
                             "Attempting re-registration."
                         )
-                        # Try to re-register
+                        # Try to re-register with retry backoff.
                         self.registered = False
-                        await self.register_with_cloud()
-                        consecutive_failures = 0
-                
-                await asyncio.sleep(HEARTBEAT_INTERVAL)
+                        if await self._register_with_backoff(max_attempts=3):
+                            consecutive_failures = 0
+
+                    delay = self.calculate_backoff_delay(
+                        consecutive_failures,
+                        HEARTBEAT_RETRY_BASE_SECONDS,
+                        HEARTBEAT_RETRY_MAX_SECONDS,
+                    )
+                    await asyncio.sleep(max(HEARTBEAT_INTERVAL, delay))
                 
             except Exception as e:
                 self.logger.error(f"Error in heartbeat loop: {e}")
@@ -316,12 +353,7 @@ class RobotService:
         
         # Try to register with cloud
         max_registration_attempts = 3
-        for attempt in range(max_registration_attempts):
-            if await self.register_with_cloud():
-                break
-            if attempt < max_registration_attempts - 1:
-                self.logger.info(f"Registration attempt {attempt + 1} failed, retrying...")
-                await asyncio.sleep(2)
+        await self._register_with_backoff(max_registration_attempts)
         
         if not self.registered:
             self.logger.error("Failed to register with cloud service after maximum attempts")

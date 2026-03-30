@@ -15,6 +15,7 @@ import zmq
 import zmq.asyncio
 
 from shared.config import MessageType
+from shared.config import ZMQ_RECONNECT_INTERVAL_MS, ZMQ_RECONNECT_INTERVAL_MAX_MS
 from shared.schemas import MessageEnvelope, MessageValidator
 
 
@@ -66,6 +67,9 @@ class ZmqMeshNode:
 
         sub = self._ctx.socket(zmq.SUB)
         sub.setsockopt(zmq.LINGER, 0)
+        sub.setsockopt(zmq.RECONNECT_IVL, ZMQ_RECONNECT_INTERVAL_MS)
+        sub.setsockopt(zmq.RECONNECT_IVL_MAX, ZMQ_RECONNECT_INTERVAL_MAX_MS)
+        sub.setsockopt(zmq.TCP_KEEPALIVE, 1)
         for port in self.peer_pub_ports:
             sub.connect(f"tcp://{self.bind_address}:{port}")
         for topic in self.subscribed_topics:

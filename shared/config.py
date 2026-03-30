@@ -12,6 +12,18 @@ from typing import Optional
 HEARTBEAT_INTERVAL: int = int(os.getenv("HEARTBEAT_INTERVAL", "2"))  # seconds
 OFFLINE_TIMEOUT: int = int(os.getenv("OFFLINE_TIMEOUT", "6"))  # seconds
 HEARTBEAT_TIMEOUT_MULTIPLIER: int = int(os.getenv("HEARTBEAT_TIMEOUT_MULTIPLIER", "3"))
+REGISTRATION_RETRY_BASE_SECONDS: float = float(
+    os.getenv("REGISTRATION_RETRY_BASE_SECONDS", "1.0")
+)
+REGISTRATION_RETRY_MAX_SECONDS: float = float(
+    os.getenv("REGISTRATION_RETRY_MAX_SECONDS", "8.0")
+)
+HEARTBEAT_RETRY_BASE_SECONDS: float = float(
+    os.getenv("HEARTBEAT_RETRY_BASE_SECONDS", "1.0")
+)
+HEARTBEAT_RETRY_MAX_SECONDS: float = float(
+    os.getenv("HEARTBEAT_RETRY_MAX_SECONDS", "8.0")
+)
 
 # ============================================================================
 # ZMQ CONFIGURATION
@@ -21,7 +33,10 @@ ZMQ_ROBOT_PUB_PORT_OFFSET: int = 0
 ZMQ_USER_PUB_PORT_OFFSET: int = 100
 ZMQ_PLAYER_PUB_PORT_OFFSET: int = 200
 ZMQ_BIND_ADDRESS: str = os.getenv("ZMQ_BIND_ADDRESS", "127.0.0.1")
-ZMQ_RECONNECT_INTERVAL_MS: int = int(os.getenv("ZMQ_RECONNECT_INTERVAL_MS", "1000"))
+ZMQ_RECONNECT_INTERVAL_MS: int = int(os.getenv("ZMQ_RECONNECT_INTERVAL_MS", "100"))
+ZMQ_RECONNECT_INTERVAL_MAX_MS: int = int(
+    os.getenv("ZMQ_RECONNECT_INTERVAL_MAX_MS", "1000")
+)
 ZMQ_MAX_RETRIES: int = int(os.getenv("ZMQ_MAX_RETRIES", "5"))
 
 # ============================================================================
